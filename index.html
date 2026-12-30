@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Just Do Stuff</title>
+<meta name="claude:search" content="A toy sandbox for playing around. Throw bouncy balls, draw ramps they roll on, set off fireworks, pull things with a magnet and press a mystery button. A dark full-screen physics playground with sound.">
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; overflow: hidden; background: #171433; font-family: ui-rounded, "Segoe UI", system-ui, sans-serif; color: #fff; }
+  canvas { position: fixed; inset: 0; touch-action: none; cursor: crosshair; }
+  header { position: fixed; top: 14px; left: 18px; pointer-events: none; }
+  h1 { font-size: 22px; }
+  #hint { opacity: .7; font-size: 14px; margin-top: 2px; max-width: 70vw; }
+  nav { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; width: max-content; max-width: 96vw; padding: 8px; background: #ffffff18; border-radius: 18px; }
+  button { font: inherit; font-weight: 600; font-size: 14px; color: #fff; background: #ffffff14; border: 0; border-radius: 12px; padding: 10px 14px; cursor: pointer; }
+  button:hover { background: #ffffff30; }
+  button[aria-pressed="true"] { background: #ffd23f; color: #171433; }
+  button:focus-visible { outline: 3px solid #4de1ff; }
+  #mystery { background: #ff4d6d; }
+  #score { font-size: 14px; margin-top: 6px; color: #ffd23f; font-weight: 700; }
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="Play area"></canvas>
+<header><h1>Just Do Stuff</h1><p id="hint"></p><p id="score"></p></header>
+<nav id="bar">
+  <button data-tool="ball" title="1">⚽ Balls</button>
+  <button data-tool="draw" title="2">✏️ Draw</button>
+  <button data-tool="boom" title="3">🎆 Fireworks</button>
+  <button data-tool="magnet" title="4">🧲 Magnet</button>
+  <button data-tool="grab" title="5">✋ Grab</button>
+  <button data-tool="bumper" title="6">🔴 Bumper</button>
+  <button data-tool="spinner" title="7">🌀 Spinner</button>
+  <button data-tool="portal" title="8">🕳️ Portals</button>
+  <button id="flip" aria-pressed="false">🙃 Flip gravity</button>
+  <button id="slow" aria-pressed="false">🐌 Slow-mo</button>
+  <button id="zero" aria-pressed="false">🪐 Zero-G</button>
+  <button id="wind" aria-pressed="false">💨 Wind</button>
+  <button id="trails" aria-pressed="false">🌠 Trails</button>
+  <button id="party" aria-pressed="false">🥳 Party</button>
+  <button id="sound" aria-pressed="true">🔊 Sound</button>
+  <button id="mystery">❓ Don't press</button>
+  <button id="clear">🧹 Clear</button>
+</nav>
+<script>
+const cv = document.getElementById('c'), g = cv.getContext('2d');
+const $ = id => document.getElementById(id);
+const rand = (a, b) => a + Math.random() * (b - a);
+const hsl = h => `hsl(${h} 95% 65%)`;
+const hints = {
+  ball: 'Click to drop a ball. Drag and let go to fling one.',
+  draw: 'Drag to draw ramps. Balls bounce and roll on them.',
+  boom: 'Click anywhere. Balls get blown around too.',
+  magnet: 'Hold down to suck everything toward you.',
+  grab: 'Pick up a ball, drag it around and throw it.',
+  bumper: 'Click to place a bumper. Click it again to remove it.',
+  spinner: 'Click to place a spinner. Click it again to remove it.',
+  portal: 'Click twice to place two linked portals. Balls go in one and out the other.'
+};
+let W, H, balls = [], sparks = [], lines = [], tool = 'ball', down = null, gravity = 1, slow = false, sound = true, audio, lastPing = 0, shake = 0, presses = 0;
+let things = [], zero = false, wind = false, trails = false, party = false, held = null;
+const goals = { fling: 'Flung a ball', draw: 'Drew a ramp', boom: 'Set off a firework', magnet: 'Used the magnet', grab: 'Grabbed a ball', bumper: 'Hit a bumper', spinner: 'Got spun', portal: 'Travelled by portal', zero: 'Left gravity behind', party: 'Started a party', mystery: 'Pressed the button', crowd: '100 balls at once' };
+let done = new Set(), banner = { text: '', until: 0 };
+try { done = new Set(JSON.parse(localStorage.getItem('stuff-done')) || []); } catch {}
+function score() { $('score').textContent = `⭐ Stuff done: ${done.size} / ${Object.keys(goals).length}`; }
+function did(k) {
+  if (done.has(k)) return;
+  done.add(k); score();
+  try { localStorage.setItem('stuff-done', JSON.stringify([...done])); } catch {}
+  banner = { text: done.size === Object.keys(goals).length ? '🏆 You did ALL the stuff!' : '⭐ ' + goals[k], until: performance.now() + 2200 };
+  [523, 659, 784].forEach((f, i) => setTimeout(() => beep(f, .2, 'triangle', .07), i * 90));
+}
+
+function resize() {
+  const d = devicePixelRatio || 1;
+  W = innerWidth; H = innerHeight;
+  cv.width = W * d; cv.height = H * d;
+  cv.style.width = W + 'px'; cv.style.height = H + 'px';
+  g.setTransform(d, 0, 0, d, 0, 0);
+}
+addEventListener('resize', resize); resize();
+const floor = () => H - $('bar').offsetHeight - 22;
+
+function beep(freq, len = .12, type = 'sine', vol = .08) {
+  if (!sound) return;
+  try {
+    audio ||= new AudioContext();
+    audio.resume();
+    const o = audio.createOscillator(), v = audio.createGain(), t = audio.currentTime;
+    o.type = type; o.frequency.value = freq;
+    v.gain.setValueAtTime(vol, t); v.gain.exponentialRampToValueAtTime(.001, t + len);
+    o.connect(v).connect(audio.destination); o.start(t); o.stop(t + len);
+  } catch {}
+}
+const scale = [262, 294, 330, 392, 440, 523, 587, 659, 784];
+function ping(b, speed) {
+  if (speed < 2.5 || performance.now() - lastPing < 45) return;
+  lastPing = performance.now();
+  beep(scale[Math.max(0, Math.min(8, Math.round((44 - b.r) / 4)))], .15, 'triangle', Math.min(.12, speed / 150));
+}
+
+function addBall(x, y, vx = rand(-2, 2), vy = 0, r = rand(12, 36)) {
+  balls.push({ x, y, vx, vy, r, h: rand(0, 360) });
+  if (balls.length > 150) balls.shift();
+}
+function explode(x, y) {
+  const hue = rand(0, 360);
+  for (let i = 0; i < 70; i++) {
+    const a = rand(0, 6.28), s = rand(1, 9);
+    sparks.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 1, h: hue + rand(-30, 30) });
+  }
+  for (const b of balls) {
+    const dx = b.x - x, dy = b.y - y, d = Math.hypot(dx, dy) || 1;
+    if (d < 250) { const f = (250 - d) / 12; b.vx += dx / d * f; b.vy += dy / d * f; }
+  }
+  shake = 10;
+  did('boom');
+  beep(rand(60, 110), .5, 'sawtooth', .12);
+}
+
+const point = e => ({ x: e.clientX, y: e.clientY });
+cv.addEventListener('pointerdown', e => {
+  if (down) return;
+  cv.setPointerCapture(e.pointerId);
+  const p = point(e);
+  down = { id: e.pointerId, start: p, now: p };
+  if (tool === 'boom') explode(p.x, p.y);
+  if (tool === 'magnet') did('magnet');
+  if (tool === 'grab') { held = balls.findLast(b => Math.hypot(b.x - p.x, b.y - p.y) < b.r + 8) || null; if (held) did('grab'); }
+  if (['bumper', 'spinner', 'portal'].includes(tool)) place(tool, p);
+  if (tool === 'draw') { lines.push({ pts: [p], h: rand(0, 360) }); if (lines.length > 40) lines.shift(); }
+});
+cv.addEventListener('pointermove', e => {
+  if (!down || e.pointerId !== down.id) return;
+  down.now = point(e);
+  if (tool === 'draw') {
+    const pts = lines.at(-1)?.pts;
+    if (pts && Math.hypot(down.now.x - pts.at(-1).x, down.now.y - pts.at(-1).y) > 9) {
+      pts.push(down.now);
+      if (pts.length % 4 === 0) beep(scale[pts.length / 4 % 9], .06, 'sine', .04);
+    }
+  }
+});
+function release(e) {
+  if (!down || e.pointerId !== down.id) return;
+  if (tool === 'draw' && lines.at(-1)?.pts.length > 3) did('draw');
+  if (tool === 'ball' && e.type === 'pointerup') {
+    if (Math.hypot(down.now.x - down.start.x, down.now.y - down.start.y) > 40) did('fling');
+    const { start: s, now: n } = down;
+    addBall(n.x, n.y, (n.x - s.x) / 9, (n.y - s.y) / 9);
+    beep(rand(300, 600));
+  }
+  down = null; held = null;
+}
+cv.addEventListener('pointerup', release);
+cv.addEventListener('pointercancel', release);
+
+function pick(t) {
+  tool = t; down = null; held = null; $('hint').textContent = hints[t];
+  document.querySelectorAll('[data-tool]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === t));
+}
+document.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => pick(b.dataset.tool));
+addEventListener('keydown', e => { if (e.ctrlKey || e.metaKey || e.altKey) return; const t = Object.keys(hints)[e.key - 1]; if (t) pick(t); });
+const toggle = (id, set) => $(id).onclick = () => {
+  const on = $(id).getAttribute('aria-pressed') !== 'true';
+  $(id).setAttribute('aria-pressed', on); set(on);
+};
+toggle('flip', on => { gravity = on ? -1 : 1; beep(on ? 700 : 200, .3); });
+toggle('slow', on => slow = on);
+toggle('sound', on => sound = on);
+toggle('zero', on => { zero = on; if (on) { did('zero'); for (const b of balls) b.vy -= rand(1, 4); } });
+toggle('wind', on => { wind = on; beep(140, .6, 'sawtooth', .04); });
+toggle('trails', on => trails = on);
+toggle('party', on => { party = on; if (on) did('party'); });
+score();
+setInterval(() => {
+  if (!party || document.hidden) return;
+  beep(scale[Math.floor(rand(0, 9))], .15, 'square', .03);
+  if (Math.random() < .25) explode(rand(40, W - 40), rand(60, H / 2));
+}, 320);
+function place(type, p) {
+  const i = things.findIndex(t => Math.hypot(t.x - p.x, t.y - p.y) < 40);
+  if (i >= 0 && things[i].type === type) things.splice(i, 1);
+  else {
+    if (type === 'portal') { const old = things.filter(t => t.type === 'portal'); if (old.length > 1) things.splice(things.indexOf(old[0]), 1); }
+    things.push({ type, x: p.x, y: p.y, a: 0 });
+    if (things.length > 30) things.shift();
+  }
+  beep(440, .1, 'square', .05);
+}
+function collideThings(b) {
+  const portals = things.filter(t => t.type === 'portal');
+  for (const t of things) {
+    const dx = b.x - t.x, dy = b.y - t.y, d = Math.hypot(dx, dy) || 1, nx = dx / d, ny = dy / d;
+    if (t.type === 'bumper' && d < b.r + 28) {
+      b.x = t.x + nx * (b.r + 28); b.y = t.y + ny * (b.r + 28);
+      const v = Math.max(9, Math.hypot(b.vx, b.vy)); b.vx = nx * v; b.vy = ny * v;
+      t.hit = performance.now(); ping(b, 9); did('bumper');
+    } else if (t.type === 'spinner') {
+      // closest point on the rotating bar
+      const ux = Math.cos(t.a), uy = Math.sin(t.a), k = Math.max(-60, Math.min(60, dx * ux + dy * uy));
+      const ox = dx - ux * k, oy = dy - uy * k, od = Math.hypot(ox, oy) || 1;
+      if (od < b.r + 6) {
+        const side = ox * -uy + oy * ux < 0 ? -1 : 1;
+        b.x += ox / od * (b.r + 6 - od); b.y += oy / od * (b.r + 6 - od);
+        b.vx = -uy * side * 7 + ux * 2; b.vy = ux * side * 7 + uy * 2;
+        ping(b, 7); did('spinner');
+      }
+    } else if (t.type === 'portal' && portals.length === 2 && d < 30 && !(b.cool > performance.now())) {
+      const out = portals[t === portals[0] ? 1 : 0];
+      b.x = out.x; b.y = out.y; b.cool = performance.now() + 600;
+      beep(900, .15); did('portal');
+    }
+  }
+}
+$('clear').onclick = () => { balls = []; sparks = []; lines = []; things = []; held = null; beep(180, .2); };
+
+const stunts = [
+  ['Ball rain!', () => { for (let i = 0; i < 45; i++) addBall(rand(30, W - 30), rand(-H / 3, H / 3), rand(-3, 3), 0, rand(8, 22)); }],
+  ['Fireworks show!', () => { for (let i = 0; i < 7; i++) setTimeout(() => explode(rand(60, W - 60), rand(80, H / 2)), i * 220); }],
+  ['One VERY big ball.', () => addBall(W / 2, 140, rand(-6, 6), 0, Math.min(110, W / 4))],
+  ['Earthquake!', () => { shake = 40; for (const b of balls) { b.vx += rand(-20, 20); b.vy += rand(-20, 20); } beep(50, 1, 'square', .1); }],
+  ['A little song.', () => [0, 2, 4, 5, 4, 2, 8].forEach((n, i) => setTimeout(() => beep(scale[n], .25, 'triangle', .1), i * 170))],
+  ['A free slide.', () => { const pts = []; for (let i = 0; i <= 40; i++) pts.push({ x: W * .1 + i * W * .018, y: H * .35 + i * H * .006 + Math.sin(i / 4) * 30 }); lines.push({ pts, h: rand(0, 360) }); for (let i = 0; i < 8; i++) addBall(W * .12 + i * 12, H * .15 - i * 30, 1, 0, 14); }]
+];
+$('mystery').onclick = () => {
+  const [name, run] = stunts[presses++ % stunts.length];
+  run(); did('mystery'); $('hint').textContent = 'You pressed it. ' + name;
+  $('mystery').textContent = ['❓ Seriously, stop', '❓ Okay, again', "❓ Don't press"][presses % 3];
+};
+
+function collideLines(b) {
+  for (const { pts } of lines) for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], c = pts[i], dx = c.x - a.x, dy = c.y - a.y;
+    const t = Math.max(0, Math.min(1, ((b.x - a.x) * dx + (b.y - a.y) * dy) / (dx * dx + dy * dy || 1)));
+    let nx = b.x - a.x - dx * t, ny = b.y - a.y - dy * t;
+    const d = Math.hypot(nx, ny), min = b.r + 4;
+    if (d >= min || d === 0) continue;
+    nx /= d; ny /= d;
+    b.x += nx * (min - d); b.y += ny * (min - d);
+    const into = b.vx * nx + b.vy * ny;
+    if (into < 0) { ping(b, -into); b.vx -= 1.7 * into * nx; b.vy -= 1.7 * into * ny; }
+  }
+}
+function step(dt) {
+  if (down && tool === 'magnet') for (const p of [...balls, ...sparks]) {
+    const dx = down.now.x - p.x, dy = down.now.y - p.y, d = Math.hypot(dx, dy) || 1;
+    p.vx = (p.vx + dx / d * 1.4 * dt) * .98 ** dt; p.vy = (p.vy + dy / d * 1.4 * dt) * .98 ** dt;
+  }
+  const bottom = floor();
+  for (const t of things) t.a += .05 * dt;
+  if (balls.length >= 100) did('crowd');
+  for (const b of balls) {
+    if (b === held && down) {
+      const k = Math.min(1, dt), px = b.x, py = b.y;
+      b.x += (down.now.x - b.x) * k * .5; b.y += (down.now.y - b.y) * k * .5;
+      b.vx = (b.x - px) / (dt || 1); b.vy = (b.y - py) / (dt || 1);
+      continue;
+    }
+    if (wind) b.vx += .12 * dt * 20 / b.r;
+    b.vy += (zero ? 0 : .4) * gravity * dt; b.x += b.vx * dt; b.y += b.vy * dt;
+    if (b.x < b.r || b.x > W - b.r) { ping(b, Math.abs(b.vx)); b.x = Math.max(b.r, Math.min(W - b.r, b.x)); b.vx *= -.82; }
+    if (b.y > bottom - b.r && b.vy > 0) { ping(b, b.vy); b.y = bottom - b.r; b.vy *= -.78; b.vx *= .98; }
+    if (b.y < b.r && (gravity < 0 || zero) && b.vy < 0) { ping(b, -b.vy); b.y = b.r; b.vy *= -.78; b.vx *= .98; }
+    collideLines(b);
+    collideThings(b);
+  }
+  for (let i = 0; i < balls.length; i++) for (let j = i + 1; j < balls.length; j++) {
+    const a = balls[i], b = balls[j], dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy), min = a.r + b.r;
+    if (d >= min || d === 0) continue;
+    const nx = dx / d, ny = dy / d, ma = a.r * a.r, mb = b.r * b.r, over = min - d;
+    a.x -= nx * over * mb / (ma + mb); a.y -= ny * over * mb / (ma + mb);
+    b.x += nx * over * ma / (ma + mb); b.y += ny * over * ma / (ma + mb);
+    const rel = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
+    if (rel < 0) {
+      const k = -1.8 * rel / (1 / ma + 1 / mb);
+      a.vx -= k * nx / ma; a.vy -= k * ny / ma; b.vx += k * nx / mb; b.vy += k * ny / mb;
+    }
+  }
+  for (const s of sparks) { s.vy += .12 * gravity * dt; s.x += s.vx * dt; s.y += s.vy * dt; s.life -= .015 * dt; }
+  sparks = sparks.filter(s => s.life > 0);
+}
+
+function circle(x, y, r, fill) { g.fillStyle = fill; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); }
+function draw() {
+  if (trails) { g.fillStyle = 'rgba(23,20,51,.14)'; g.fillRect(0, 0, W, H); g.fillStyle = '#171433'; }
+  else g.clearRect(0, 0, W, H);
+  if (party) { g.fillStyle = `hsla(${performance.now() / 8 % 360},80%,50%,.08)`; g.fillRect(0, 0, W, H); }
+  g.save();
+  if (shake > .5) { g.translate(rand(-shake, shake), rand(-shake, shake)); shake *= .9; }
+  g.lineWidth = 8; g.lineCap = g.lineJoin = 'round';
+  for (const { pts, h } of lines) {
+    g.strokeStyle = hsl(h); g.beginPath();
+    pts.forEach((p, i) => i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y));
+    g.stroke();
+  }
+  const portals = things.filter(t => t.type === 'portal');
+  for (const t of things) {
+    if (t.type === 'bumper') { const pop = performance.now() - t.hit < 120 ? 6 : 0; circle(t.x, t.y, 28 + pop, '#ff4d6d'); circle(t.x, t.y, 17, '#fff'); circle(t.x, t.y, 9, '#ff4d6d'); }
+    if (t.type === 'spinner') { g.strokeStyle = '#4de1ff'; g.lineWidth = 12; g.beginPath(); g.moveTo(t.x - Math.cos(t.a) * 60, t.y - Math.sin(t.a) * 60); g.lineTo(t.x + Math.cos(t.a) * 60, t.y + Math.sin(t.a) * 60); g.stroke(); circle(t.x, t.y, 8, '#fff'); }
+    if (t.type === 'portal') { const c = t === portals[0] ? '#ff9f1c' : '#b06cff'; for (let i = 0; i < 3; i++) { g.strokeStyle = c; g.lineWidth = 4; g.beginPath(); g.arc(t.x, t.y, 32 - i * 9, t.a * (i + 1), t.a * (i + 1) + 4.5); g.stroke(); } }
+  }
+  for (const b of balls) {
+    circle(b.x, b.y, b.r, hsl(party ? b.h + performance.now() / 4 : b.h));
+    const lx = Math.max(-1, Math.min(1, b.vx / 8)) * b.r * .1, ly = Math.max(-1, Math.min(1, b.vy / 8)) * b.r * .1;
+    for (const side of [-1, 1]) {
+      circle(b.x + side * b.r * .33, b.y - b.r * .15, b.r * .22, '#fff');
+      circle(b.x + side * b.r * .33 + lx, b.y - b.r * .15 + ly, b.r * .11, '#171433');
+    }
+  }
+  for (const s of sparks) { g.globalAlpha = Math.max(0, s.life); circle(s.x, s.y, 3, hsl(s.h)); }
+  g.globalAlpha = 1;
+  if (down && tool === 'ball') {
+    g.strokeStyle = '#ffffff88'; g.lineWidth = 3; g.setLineDash([6, 8]);
+    g.beginPath(); g.moveTo(down.start.x, down.start.y); g.lineTo(down.now.x, down.now.y); g.stroke(); g.setLineDash([]);
+  }
+  if (down && tool === 'magnet') circle(down.now.x, down.now.y, 30 + Math.sin(performance.now() / 80) * 6, '#4de1ff55');
+  g.restore();
+  if (performance.now() < banner.until) {
+    g.font = '700 22px system-ui'; g.textAlign = 'center'; g.fillStyle = '#ffd23f';
+    g.fillText(banner.text, W / 2, 130);
+  }
+}
+
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(2.5, (now - last) / 16.7) * (slow ? .2 : 1);
+  last = now;
+  step(dt / 2); step(dt / 2);
+  draw();
+  requestAnimationFrame(loop);
+}
+window.claude?.hot?.snapshot(() => ({ balls, lines, things, tool }));
+function start(d = {}) {
+  pick(d.tool || 'ball');
+  if (d.balls) { balls = d.balls; lines = d.lines; things = d.things || []; }
+  else for (let i = 0; i < 9; i++) addBall(rand(60, W - 60), rand(80, H / 2));
+  requestAnimationFrame(loop);
+}
+window.claude?.hot?.ready ? window.claude.hot.ready(start) : start(window.claude?.hot?.data ?? {});
+</script>
+</body>
+</html>
